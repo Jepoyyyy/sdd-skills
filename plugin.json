@@ -1,0 +1,6 @@
+{
+  "name": "wf-pipeline",
+  "version": "1.0.0",
+  "description": "Modular end-to-end software delivery workflow suite (wf-discover -> wf-business-flow -> wf-architect -> [wf-mockup] -> wf-project-task -> wf-build -> wf-verify -> wf-ship + wf-status) with persistent decision memory, spec traceability indexing, and global Consistency Guard.",
+  "author": "Kanselir"
+}
