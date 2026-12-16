@@ -16,6 +16,7 @@ Transform discovery decisions into a finalized, ID-indexed Functional Specificat
      python3 /home/jepoy/.gemini/config/plugins/wf-pipeline/scripts/wf_cli.py check <slug> business-flow
      ```
    - Read `docs/workflows/<slug>/index.md` and `01-discovery-log.md` (if present). If running standalone without discovery, initialize `<slug>` first via `wf_cli.py init <slug>` and note missing discovery decisions.
+   - If the check reports `discovery grilling: INCOMPLETE`, warn the user and recommend resuming `/wf-discover <slug>` for the open `K-*` rows before locking the FSD. Continue only on explicit user approval.
 
 2. **Enforce Consistency Guard**:
    - Validate every business flow input against active `D-*` decisions in `01-discovery-log.md`.

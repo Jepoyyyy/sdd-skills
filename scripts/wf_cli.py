@@ -64,6 +64,29 @@ ID_PATTERNS = {
 TABLE_ROW_RE = re.compile(r"^\|\s*`?((?:D|BF|FR|BR|AC|TS|T)-\d{2,4})`?\s*\|(.+)$")
 HEADING_ID_RE = re.compile(r"^#{2,4}\s+`?((?:D|BF|FR|BR|AC|TS|T)-\d{2,4})`?\s*[:\-–—]?\s*(.+)$")
 TASK_LINE_RE = re.compile(r"^\s*-\s*\[( |x|X)\]\s*`?(T-\d{2,4})`?\s*[:\-–—]?\s*(.+)$")
+COVERAGE_ROW_RE = re.compile(r"^\|\s*`?(K-\d{2,4})`?\s*\|\s*([^|]+?)\s*\|\s*`?([A-Za-z/]+)`?\s*\|")
+LOG_STATUS_RE = re.compile(r"\*\*Status\*\*\s*:\s*`?([A-Za-z]+)`?")
+
+
+def discovery_status(path: Path) -> dict[str, Any]:
+    """Parse 01-discovery-log.md and report whether discovery grilling is complete.
+
+    Complete means: header `**Status**: FINAL` AND every Knowledge Coverage row (`K-*`)
+    is `RESOLVED` or `N/A` AND at least one coverage row exists.
+    """
+    if not path.is_file():
+        return {"status": "MISSING", "coverage": [], "open": [], "complete": False}
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    m = LOG_STATUS_RE.search(text)
+    status = m.group(1).upper() if m else "DRAFT"
+    coverage = []
+    for line in text.splitlines():
+        row = COVERAGE_ROW_RE.match(line)
+        if row:
+            coverage.append({"id": row.group(1), "dimension": row.group(2).strip(), "status": row.group(3).upper()})
+    open_ids = [c["id"] for c in coverage if c["status"] not in ("RESOLVED", "N/A")]
+    complete = status == "FINAL" and bool(coverage) and not open_ids
+    return {"status": status, "coverage": coverage, "open": open_ids, "complete": complete}
 
 
 def utc_now() -> str:
@@ -337,9 +360,17 @@ def cmd_index(args: argparse.Namespace) -> int:
 
     # Auto-infer stage presence without overwriting explicit 'done'/'skipped'
     stages = state.setdefault("stages", {s: "pending" for s in STAGES})
+    disc = discovery_status(wf_dir / "01-discovery-log.md")
     for st_name, rel in STAGE_FILES.items():
         target = wf_dir / rel
         exists = target.is_dir() and any(target.iterdir()) if rel == "mockup" else target.is_file()
+        if st_name == "discover":
+            # Discovery is only done when grilling is complete (issue #1).
+            if disc["complete"] and stages.get(st_name) in ("pending", "in_progress"):
+                stages[st_name] = "done"
+            elif exists and not disc["complete"] and stages.get(st_name) in ("pending", "done"):
+                stages[st_name] = "in_progress"
+            continue
         if exists and stages.get(st_name) == "pending":
             stages[st_name] = "done"
 
@@ -384,6 +415,15 @@ def cmd_index(args: argparse.Namespace) -> int:
             safe_title = it["title"].replace("|", "\\|")
             lines.append(f"| `{it['id']}` | `{it['status']}` | {safe_title} | {refs} | `{it['source']}` |")
 
+    lines.extend(["", "## Knowledge Coverage (`K-*`)", ""])
+    if disc["coverage"]:
+        lines.append(f"- **Discovery Log Status**: `{disc['status']}` | **Open**: {', '.join(f'`{x}`' for x in disc['open']) or 'none'}")
+        lines.extend(["", "| ID | Dimension | Status |", "|---|---|---|"])
+        for c in disc["coverage"]:
+            lines.append(f"| `{c['id']}` | {c['dimension']} | `{c['status']}` |")
+    else:
+        lines.append("_No coverage table recorded yet._")
+
     render_table("Decisions (`D-*`)", by_prefix["D"])
     render_table("Business Flows (`BF-*`)", by_prefix["BF"])
     render_table("Functional Requirements (`FR-*`)", by_prefix["FR"])
@@ -408,6 +448,7 @@ def cmd_index(args: argparse.Namespace) -> int:
         f"FR={len(by_prefix['FR'])}, BR={len(by_prefix['BR'])}, AC={len(by_prefix['AC'])}, "
         f"TS={len(tsd_items)}, T={t_done}/{len(tasks)}"
         + (f" | GAPS: {missing_in_tasks}" if missing_in_tasks else " | GAPS: 0")
+        + (f" | DISCOVERY: {disc['status']} open={disc['open']}" if disc["status"] != "MISSING" else "")
     )
     return 0
 
@@ -433,6 +474,17 @@ def cmd_check(args: argparse.Namespace) -> int:
     if not prereqs:
         print("  - (no prerequisites)")
 
+    if stage != "discover" and (wf_dir / "01-discovery-log.md").is_file():
+        disc = discovery_status(wf_dir / "01-discovery-log.md")
+        if disc["complete"]:
+            print("  - discovery grilling: COMPLETE")
+        else:
+            print(
+                f"  - discovery grilling: INCOMPLETE (status={disc['status']}, open={disc['open'] or 'no coverage table'})"
+                " -> resume /wf-discover before locking downstream specs"
+            )
+            missing.append("discovery-complete")
+
     if missing and args.strict:
         return 2
     return 0
@@ -452,6 +504,16 @@ def cmd_set_stage(args: argparse.Namespace) -> int:
     if not state:
         print(f"Error: workflow '{args.slug}' not initialized", file=sys.stderr)
         return 1
+    if stage == "discover" and args.status == "done":
+        disc = discovery_status(wf_dir / "01-discovery-log.md")
+        if not disc["complete"]:
+            print(
+                "Refused: discovery grilling is not complete "
+                f"(status={disc['status']}, open={disc['open'] or 'no coverage table'}). "
+                "Keep grilling until every K-* row is RESOLVED or N/A and set **Status**: FINAL.",
+                file=sys.stderr,
+            )
+            return 2
     state.setdefault("stages", {})[stage] = args.status
     save_state(wf_dir, state)
     cmd_index(argparse.Namespace(slug=args.slug, root=str(root)))
